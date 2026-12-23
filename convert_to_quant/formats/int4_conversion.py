@@ -164,6 +164,17 @@ def convert_to_int4(
             continue
 
         in_features = original_tensor.shape[1]
+        # INT4 ConvRot needs rows of a multiple of 64 (comfy-kitchen's int4 group size). Without
+        # this the converter raises and one odd layer aborts the whole model.
+        if in_features % 64 != 0:
+            info(
+                f"({i + 1}/{total_weights}) Skipping INT4 (incompatible shape K={in_features}, "
+                f"not divisible by 64): {key}"
+            )
+            new_tensors[key] = original_tensor.to(device="cpu")
+            loader.mark_processed(key)
+            skipped_count += 1
+            continue
         calib_data = calibration_data_cache.get(in_features)
 
         info(f"({i + 1}/{total_weights}) Processing (INT4 ConvRot W4A4): {key}")

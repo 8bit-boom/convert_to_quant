@@ -699,6 +699,18 @@ def convert_to_fp8_scaled(
                     skipped_count += 1
                     continue
 
+        # INT4 ConvRot needs rows of a multiple of 64 (comfy-kitchen's int4 group size). Without
+        # this the converter raises and one odd layer aborts the whole model.
+        if is_int4 and original_tensor.ndim == 2 and original_tensor.shape[1] % 64 != 0:
+            info(
+                f"({i + 1}/{total_weights}) Skipping INT4 (incompatible shape K={original_tensor.shape[1]}, "
+                f"not divisible by 64): {key}"
+            )
+            new_tensors[key] = original_tensor.to(device="cpu")
+            loader.mark_processed(key)
+            skipped_count += 1
+            continue
+
         # Extract block depth from key (look for .0. .1. etc patterns)
         depth = -1
         depth_match = re.search(r"\.(\d+)\.", key)
