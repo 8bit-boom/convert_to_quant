@@ -18,6 +18,7 @@ from ..constants import COMPUTE_DTYPE, SCALE_DTYPE, TARGET_W6A8_DTYPE, W6A8_DEFA
 from ..pinned_transfer import transfer_to_gpu_pinned
 from ..utils.convrot import _w6a8_grid_levels, build_hadamard, dequantize_w6a8_rotated, pack_int6_w6a8, quantize_w6a8_grouped, resolve_w6a8_convrot_group_size, rotate_weight, validate_w6a8_shape
 from ..utils.logging import debug, info, verbose
+from ..utils.progress import set_postfix_throttled
 from ..utils.tensor_utils import prepare_calibration_data
 from .base_converter import BaseLearnedConverter
 
@@ -342,7 +343,8 @@ class W6A8Converter(BaseLearnedConverter):
                     if cooldown_counter > 0:
                         cooldown_counter -= 1
 
-            pbar.set_postfix(
+            set_postfix_throttled(
+                pbar,
                 {
                     "loss": f"{current_loss_val:.3e}",
                     "best": f"{best_loss:.3e}",
