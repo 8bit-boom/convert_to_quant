@@ -530,12 +530,28 @@ class BaseLearnedConverter(ABC):
         try:
             import triton  # noqa: F401
 
-            return torch.compile(fn)
+            compiled = torch.compile(fn)
         except Exception as exc:
             import warnings
 
             warnings.warn(f"compile_loop=True but torch.compile unavailable ({exc}); running eagerly.")
             return fn
+
+        # torch.compile only builds on the first call (and again for new shapes),
+        # so that is where a missing compiler shows up, e.g. MSVC's cl on Windows.
+        def _compiled_or_eager(*args, **kwargs):
+            if self.compile_loop:
+                try:
+                    return compiled(*args, **kwargs)
+                except Exception as exc:
+                    import warnings
+
+                    reason = (str(exc).strip() or type(exc).__name__).splitlines()[0]
+                    warnings.warn(f"compile_loop failed ({reason}); continuing without it.")
+                    self.compile_loop = False
+            return fn(*args, **kwargs)
+
+        return _compiled_or_eager
 
     def _cleanup_tensors(self, *tensors) -> None:
         """Delete tensors and debounce GPU cache reclamation."""
