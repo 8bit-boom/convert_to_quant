@@ -165,10 +165,14 @@ class W6A8Converter(BaseLearnedConverter):
         s_channel_2d = s_channel.view(-1, 1).to(device=self.device, dtype=COMPUTE_DTYPE)
         target = (W_rot / s_channel_2d).view(M, groups, self.group_size)
 
-        # Bracket target between adjacent valid grid levels
-        levels_exp = levels.unsqueeze(2).expand(M, groups, self.group_size, 63)
-        diff = target.unsqueeze(-1) - levels_exp
-        idx_lo = ((diff >= 0).sum(dim=-1) - 1).clamp(0, 61)
+        # Bracket target between adjacent valid grid levels. A group's levels never
+        # decrease, so a binary search counts those <= target without building a
+        # [M, N, 63] difference tensor (9.5 GB for a 6144x6144 layer).
+        below = torch.searchsorted(
+            levels.reshape(M * groups, 63).contiguous(), target.reshape(M * groups, self.group_size).contiguous(), right=True
+        )
+        idx_lo = (below.view(M, groups, self.group_size) - 1).clamp(0, 61)
+        del below
         idx_hi = idx_lo + 1
 
         val_lo = torch.gather(levels, 2, idx_lo)  # [M, groups, group_size]
@@ -183,6 +187,8 @@ class W6A8Converter(BaseLearnedConverter):
 
         val_lo_flat = val_lo.view(M, N)
         val_diff_flat = (val_hi - val_lo).view(M, N)
+
+        del V_init, frac, denom
 
         # 3. Setup optimizer
         curr_lr = self.lr
@@ -205,10 +211,10 @@ class W6A8Converter(BaseLearnedConverter):
             init_mse_rounded = torch.nn.functional.mse_loss(X_rot @ init_W_rounded_dequant.T, Y_ref)
             init_svd_rounded = torch.linalg.norm(U_k.T @ (init_W_rounded_dequant - W_rot) @ Vh_k.T)
 
-        if init_svd_rounded.item() > 1e-8:
-            alpha_svd = 0.01 * (init_mse_rounded.item() / init_svd_rounded.item())
-        else:
-            alpha_svd = 0.0
+        del init_idx, init_grid, init_W_rounded_dequant
+        # read once: .item() inside the loop would stall the GPU every step
+        init_mse, init_svd = init_mse_rounded.item(), init_svd_rounded.item()
+        alpha_svd = 0.01 * (init_mse / init_svd) if init_svd > 1e-8 else 0.0
 
         schedule_name = self.lr_schedule
         best_loss = float("inf")
@@ -261,9 +267,9 @@ class W6A8Converter(BaseLearnedConverter):
             # Loss 3: Soft rounding binary regularizer
             loss_reg = (1.0 - (2.0 * h_V - 1.0).pow(2)).mean()
 
-            loss_mse_scaled = loss_mse / max(init_mse_rounded.item(), 1e-12)
-            if alpha_svd > 0 and init_svd_rounded.item() > 1e-8:
-                loss_svd_scaled = loss_svd / init_svd_rounded.item()
+            loss_mse_scaled = loss_mse / max(init_mse, 1e-12)
+            if alpha_svd > 0 and init_svd > 1e-8:
+                loss_svd_scaled = loss_svd / init_svd
             else:
                 loss_svd_scaled = 0.0
 
