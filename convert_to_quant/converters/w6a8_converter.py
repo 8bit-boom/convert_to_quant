@@ -210,7 +210,7 @@ class W6A8Converter(BaseLearnedConverter):
             init_grid = torch.gather(levels, 2, init_idx).view(M, N)
             init_W_rounded_dequant = init_grid * s_channel_2d
             init_mse_rounded = torch.nn.functional.mse_loss(X_rot @ init_W_rounded_dequant.T, Y_ref)
-            init_svd_rounded = torch.linalg.norm(U_k.T @ (init_W_rounded_dequant - W_rot) @ Vh_k.T)
+            init_svd_rounded = torch.linalg.norm(U_k.T @ (init_W_rounded_dequant - W_rot).to(U_k.dtype) @ Vh_k.T)
 
         del init_idx, init_grid, init_W_rounded_dequant
         # read once: .item() inside the loop would stall the GPU every step
@@ -245,16 +245,21 @@ class W6A8Converter(BaseLearnedConverter):
             dynamic_ncols=True,
         )
 
-        for i in pbar:
-            if optimizer is not None:
-                optimizer.zero_grad()
+        # copy V once per loss read, however many steps in it improved
+        improved_V = False
 
-            temp = T_start + (T_end - T_start) * (i / self.num_iter)
+        def _keep_best() -> None:
+            nonlocal improved_V
+            if improved_V:
+                best_V.copy_(V.detach())
+                improved_V = False
+
+        def _forward(temp):
             h_V = torch.sigmoid(V / temp).view(M, N)
             grid_soft = val_lo_flat + h_V * val_diff_flat
             W_dequant = grid_soft * s_channel_2d
 
-            converged_ratio = ((torch.sigmoid(V) < 0.05) | (torch.sigmoid(V) > 0.95)).float().mean().item()
+            converged = ((torch.sigmoid(V) < 0.05) | (torch.sigmoid(V) > 0.95)).float().mean()
 
             # Loss 1: Output activation MSE
             Y_pred = X_rot @ W_dequant.T
@@ -262,7 +267,7 @@ class W6A8Converter(BaseLearnedConverter):
 
             # Loss 2: SVD-guided weight-space projection error
             weight_error = W_dequant - W_rot
-            projected_error = U_k.T @ weight_error @ Vh_k.T
+            projected_error = U_k.T @ weight_error.to(U_k.dtype) @ Vh_k.T
             loss_svd = torch.linalg.norm(projected_error)
 
             # Loss 3: Soft rounding binary regularizer
@@ -275,22 +280,12 @@ class W6A8Converter(BaseLearnedConverter):
                 loss_svd_scaled = 0.0
 
             loss = loss_mse_scaled + 0.01 * loss_svd_scaled + 0.1 * loss_reg
+            return loss, converged
 
-            scaled_loss = loss * 1e5
+        forward_fn = self._maybe_compile_loop(_forward)
 
-            if optimizer is not None:
-                scaled_loss.backward()
-                if V.grad is not None:
-                    V.grad.div_(1e5)
-                optimizer.step()
-            else:
-                if V.grad is not None:
-                    V.grad.zero_()
-                scaled_loss.backward()
-                with torch.no_grad():
-                    V -= curr_lr * (V.grad / 1e5)
-
-            current_loss_val = loss.item()
+        def _process_iteration(i: int, current_loss_val: float, converged_ratio: float) -> bool:
+            nonlocal best_loss, improved_V, best_converged_ratio, worse_loss_counter, plateau_counter, cooldown_counter, curr_lr
             prev_worse_counter = worse_loss_counter
             improved = self._check_improvement(current_loss_val, best_loss)
 
@@ -304,11 +299,11 @@ class W6A8Converter(BaseLearnedConverter):
                     verbose(
                         f"\n      - Discretization early stop: {converged_ratio*100:.2f}% parameters converged. Loss span: {loss_span:.2e} (< {loss_span_threshold:.2e}). Stopping."
                     )
-                    break
+                    return True
 
             if improved:
                 best_loss = current_loss_val
-                best_V = V.detach().clone()
+                improved_V = True
                 best_converged_ratio = converged_ratio
                 plateau_counter = 0
                 if self.lr_adaptive_mode == "simple-reset":
@@ -360,7 +355,49 @@ class W6A8Converter(BaseLearnedConverter):
                     info("\n      - Loss has stalled. Stopping early.")
                 elif best_loss <= self.early_stop_loss:
                     info("\n      - Loss is negligible. Stopping early.")
-                break
+                return True
+            return False
+
+        # loss_sync_batch reads the loss from the GPU once per batch of steps
+        sync_batch = self._get_sync_batch()
+        pending: list = []
+        for i in pbar:
+            if optimizer is not None:
+                optimizer.zero_grad()
+
+            temp = T_start + (T_end - T_start) * (i / self.num_iter)
+            # a tensor, so a compiled forward isn't recompiled for each new temperature
+            loss, converged = forward_fn(torch.full((), temp, device=V.device))
+
+            scaled_loss = loss * 1e5
+
+            if optimizer is not None:
+                scaled_loss.backward()
+                if V.grad is not None:
+                    V.grad.div_(1e5)
+                optimizer.step()
+            else:
+                if V.grad is not None:
+                    V.grad.zero_()
+                scaled_loss.backward()
+                with torch.no_grad():
+                    V -= curr_lr * (V.grad / 1e5)
+
+            if sync_batch <= 1:
+                stop = _process_iteration(i, loss.item(), converged.item())
+                _keep_best()
+                if stop:
+                    break
+                continue
+            pending.append(torch.stack((loss.detach(), converged.detach())))
+            if len(pending) >= sync_batch or i == self.num_iter - 1:
+                values = torch.stack(pending).tolist()
+                pending = []
+                first = i - len(values) + 1
+                stop = any(_process_iteration(first + n, *pair) for n, pair in enumerate(values))
+                _keep_best()
+                if stop:
+                    break
 
         pbar.close()
 
