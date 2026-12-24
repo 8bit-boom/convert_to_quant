@@ -237,6 +237,7 @@ def dequantize_int4_rowwise(qdata_packed: torch.Tensor, scale: torch.Tensor) -> 
 _W6A8_LEVELS = 31
 _W6A8_ALS_ITERS = 2
 _W6A8_SCALE_SEARCH_FP32_STEP = 0.03
+_W6A8_E4M3_SEARCH_STEPS = 4
 _W6A8_E4M3_MAX_FINITE_BITS = 0x7E
 
 
@@ -349,7 +350,11 @@ def _w6a8_search_group_scale(
     s_channel: torch.Tensor,
     level_table: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Grid-aware group-scale search over stored-dtype neighbours of s_rel."""
+    """Grid-aware group-scale search over stored-dtype neighbours of s_rel.
+
+    float8_e4m3fn scales try up to ``_W6A8_E4M3_SEARCH_STEPS`` codes either side,
+    nearest first, so ties keep the closest scale.
+    """
     target = grouped_weight / s_channel.view(-1, 1, 1)
 
     def score(cand: torch.Tensor):
@@ -360,10 +365,10 @@ def _w6a8_search_group_scale(
 
     if s_rel.dtype == torch.float8_e4m3fn:
         raw_i16 = s_rel.view(torch.uint8).to(torch.int16)
-        candidates = [
-            s_rel.float(),
-            (raw_i16 - 1).clamp(1, _W6A8_E4M3_MAX_FINITE_BITS).to(torch.uint8).view(torch.float8_e4m3fn).float(),
-            (raw_i16 + 1).clamp(1, _W6A8_E4M3_MAX_FINITE_BITS).to(torch.uint8).view(torch.float8_e4m3fn).float(),
+        candidates = [s_rel.float()] + [
+            (raw_i16 + offset).clamp(1, _W6A8_E4M3_MAX_FINITE_BITS).to(torch.uint8).view(torch.float8_e4m3fn).float()
+            for step in range(1, _W6A8_E4M3_SEARCH_STEPS + 1)
+            for offset in (-step, step)
         ]
     else:
         base = s_rel.float()
@@ -391,7 +396,8 @@ def quantize_w6a8_grouped(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Quantize an already ConvRot-rotated weight [N, K] into W6A8 codes and dual scales.
 
-    Matches comfy-kitchen's ``_quantize_rotated_w4a8_int8_weight(..., bits=6)`` exactly.
+    Follows comfy-kitchen's ``_quantize_rotated_w4a8_int8_weight(..., bits=6)``, but
+    searches more e4m3 group scales, so codes differ where a farther scale fits better.
 
     Returns:
         Tuple of (unsigned_codes [N, K] in [1, 63], s_rel [N, K//G], s_channel [N] float32).
