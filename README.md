@@ -151,6 +151,8 @@ widths such as 2688.
 | Model | Flag | Notes |
 |-------|------|-------|
 | Flux.2 | `--flux2` | Keep modulation/guidance/time/final high-precision |
+| Flux.3 | `--flux3` | Input, time, stream-modulation and final layers kept high-precision |
+| MOSS-Image | `--mossimage` | Embedder, time, modulation and output layers kept high-precision |
 | T5-XXL | `--t5xxl` | Decoder removed |
 | Hunyuan Video| `--hunyuan`| Attention norms excluded |
 | WAN Video | `--wan` | Time embeddings excluded |

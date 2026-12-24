@@ -117,6 +117,9 @@ IDEOGRAM4_LAYER_KEYNAMES = ["embed_image_indicator", "t_embedding", "llm_cond_pr
 MINIMAXH3_LAYER_KEYNAMES = [
     "audio_patch_proj", "condition_proj", "final_layer", "time_embedder", "token_refiner", "video_patch_proj"
 ]
+# ComfyUI tensor names (comfy/ldm/flux3 and comfy/ldm/moss_image)
+FLUX3_LAYER_KEYNAMES = ["stream_modulation", "emb_in", "txt_in", "time_in", "final_layer"]
+MOSSIMAGE_LAYER_KEYNAMES = ["video_embedder", "text_embedder.proj", "time_embedding", "modulation", "final_linear_video"]
 
 # --- Model Filter Registry ---
 # Each entry maps a CLI flag (--radiance, --flux2, etc.) to its layer patterns.
@@ -184,6 +187,11 @@ MODEL_FILTERS = {
         "help": "Flux.2: keep modulation/guidance/time/final layers high-precision",
         "category": "diffusion",
         "highprec": FLUX2_LAYER_KEYNAMES
+    },
+    "flux3": {
+        "help": "Flux.3: keep input/time/stream-modulation/final layers high-precision",
+        "category": "diffusion",
+        "highprec": FLUX3_LAYER_KEYNAMES
     },
     "distillation_large": {
         "help": "Chroma/distilled (large): keep distilled_guidance, final, img/txt_in high-precision",
@@ -260,6 +268,11 @@ MODEL_FILTERS = {
         "category": "image",
         "exclude": ZIMAGE_AVOID_KEY_NAMES,
         "highprec": ZIMAGE_REFINER_LAYER_KEYNAMES
+    },
+    "mossimage": {
+        "help": "MOSS-Image: keep embedder/time/modulation/output layers high-precision",
+        "category": "image",
+        "highprec": MOSSIMAGE_LAYER_KEYNAMES
     },
     "boogu": {
         "help": "Boogu: keep image_index_embedding, ref_image_patch_embedder, time_caption_embed, x_embedder high-precision",
